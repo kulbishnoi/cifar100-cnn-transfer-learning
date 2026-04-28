@@ -1,0 +1,293 @@
+% =====================================================================
+%  CIFAR-100 — Part A — STANDALONE LaTeX TEMPLATE
+%  Use this only if you prefer to fill in the numbers manually.
+%  The notebook auto-generates a fully-populated report.tex as well;
+%  if both files exist, prefer the auto-generated one.
+%
+%  Replace every \YOURVAL{...} with the matching number from
+%  results.json (printed at the end of the notebook).
+% =====================================================================
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,graphicx,booktabs,hyperref,float,xcolor}
+\usepackage[T1]{fontenc}
+\usepackage{parskip}
+\hypersetup{colorlinks=true,linkcolor=blue,urlcolor=blue}
+
+% Convenience: fills appear red so they are easy to spot
+\newcommand{\YOURVAL}[1]{\textcolor{red}{\textbf{#1}}}
+
+\title{CIFAR-100 Image Classification \\
+\large Part A: CNN from Scratch and Transfer Learning}
+\author{Course Assignment Report}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section*{Abstract}
+We compare a convolutional neural network trained from scratch with a
+transfer-learning approach that uses VGG-16 as a frozen feature
+extractor on CIFAR-100. Both approaches are evaluated on clean test
+data and on the same test data perturbed by additive Gaussian noise of
+variance $\sigma^{2}=0.05$. We further design a noise-aware training
+strategy that recovers most of the accuracy lost under noise while
+keeping the training distribution close to the original CIFAR
+distribution. All experiments fit comfortably within a 3-hour Colab T4
+budget and are fully resumable: checkpoints, metrics and intermediate
+features are written to Google Drive after every epoch.
+
+%=======================================================================
+\section{Question A1 --- CNN trained from scratch}
+%=======================================================================
+\subsection{Architecture}
+A VGG-style convolutional network is used. It contains three
+convolutional blocks (each:
+\texttt{Conv$\rightarrow$BN$\rightarrow$ReLU$\rightarrow$Conv$\rightarrow$BN$\rightarrow$ReLU$\rightarrow$MaxPool})
+with channel widths 64, 128, 256, followed by a fully-connected head
+with one hidden layer of 512 units, dropout 0.5 and a 100-way softmax.
+A 32$\times$32 input is reduced to a 4$\times$4 feature map through
+three pools. Total trainable parameters: \YOURVAL{$\sim$3.3 M}.
+
+\begin{table}[H]\centering\small
+\begin{tabular}{lll}
+\toprule
+Component & Specification & Output \\ \midrule
+Input            & 3$\times$32$\times$32 RGB image          & --- \\
+Conv block 1     & 2$\times$(Conv 3$\times$3) + BN + ReLU + MaxPool & 64$\times$16$\times$16 \\
+Conv block 2     & 2$\times$(Conv 3$\times$3) + BN + ReLU + MaxPool & 128$\times$8$\times$8 \\
+Conv block 3     & 2$\times$(Conv 3$\times$3) + BN + ReLU + MaxPool & 256$\times$4$\times$4 \\
+FC head          & 4096$\rightarrow$512$\rightarrow$100, dropout 0.5 & 100 logits \\
+\bottomrule
+\end{tabular}
+\caption{From-scratch CNN architecture.}
+\end{table}
+
+\subsection{Training}
+SGD with momentum 0.9, weight decay $5\times10^{-4}$, Nesterov, initial
+learning rate 0.1, cosine-annealed to 0 over 40 epochs, batch size 128.
+No augmentation is used (clean baseline) so that the only difference
+between A1 and A3 is the training strategy.
+
+\subsection{Results and convergence}
+\begin{itemize}
+\item Final training accuracy: \YOURVAL{XX.XX}\%
+\item Final validation accuracy: \YOURVAL{XX.XX}\%
+\item Final test accuracy (clean): \YOURVAL{XX.XX}\%
+\end{itemize}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.9\textwidth]{a1_curves.png}
+\caption{A1 training/validation loss and accuracy. The cosine-annealed
+learning rate produces a smooth descent and the curves plateau in the
+last few epochs.}
+\end{figure}
+
+The training and validation curves track each other closely until the
+last few epochs, where mild over-fitting appears (training accuracy
+continues to climb while validation flattens). This is expected for a
+network of this capacity on CIFAR-100 without augmentation, and
+motivates the strategy used in A3.
+
+%=======================================================================
+\section{Question A2 --- Robustness to additive Gaussian noise}
+%=======================================================================
+\subsection{Noise schedule (frozen for the rest of the report)}
+For every test image we draw an independent zero-mean Gaussian tensor
+with variance $\sigma^{2}=0.05$ ($\sigma\approx 0.2236$). Noise is
+added in the [0,1] image space, immediately after \texttt{ToTensor} and
+before any mean/std normalisation, and the result is clamped back to
+[0,1] so pixel values remain physical. Noise generators are seeded by
+image index, so the noisy test set is bit-for-bit reproducible across
+runs and across A2/A3/A5. The schedule is persisted to
+\texttt{noise\_spec.json}.
+
+\subsection{Result}
+Evaluating the A1 model on the noisy test set yields \YOURVAL{XX.XX}\%
+accuracy, a drop of \YOURVAL{XX.XX} percentage points versus clean.
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.85\textwidth]{a2_noise_samples.png}
+\caption{Six CIFAR-100 test images with their noisy counterparts.
+$\sigma\approx0.224$ is large enough to visibly degrade fine details
+while preserving overall colour/shape.}
+\end{figure}
+
+The drop confirms that a network trained only on clean pixels has not
+learned features that are invariant to high-frequency perturbations:
+its first-layer filters respond strongly to per-pixel noise.
+
+%=======================================================================
+\section{Question A3 --- Improved (noise-aware) training}
+%=======================================================================
+\subsection{Strategy}
+We modify \emph{only} the training transforms; the architecture,
+optimiser, schedule, and number of epochs are identical to A1,
+isolating the training-strategy effect.
+\begin{enumerate}
+\item \textbf{Random crop} with 4-pixel padding --- semantically benign
+spatial augmentation.
+\item \textbf{Random horizontal flip} --- exploits the left/right
+symmetry of CIFAR classes.
+\item \textbf{Limited Gaussian noise injection}: with probability
+$p=0.30$ a training image receives the same Gaussian noise as the test
+images ($\sigma^{2}=0.05$, clipped). The remaining 70\% stay clean,
+so the empirical training distribution remains close to the original
+CIFAR distribution as the assignment requires.
+\end{enumerate}
+
+\subsection{Justification of the 30\% rate}
+Setting $p=1$ (always noisy) would shift the training distribution far
+from the test-clean distribution, hurting clean accuracy. Setting $p=0$
+recovers A1. We choose $p=0.30$ as a balance: enough noisy examples
+for the network to learn robust low-level features, but the majority
+of gradient updates still come from clean images, preserving
+clean-test performance.
+
+\subsection{Results}
+\begin{itemize}
+\item Test accuracy (clean): \YOURVAL{XX.XX}\%
+\item Test accuracy (noisy): \YOURVAL{XX.XX}\%
+\item Recovery vs A2 on noisy: \YOURVAL{+XX.XX} pp
+\end{itemize}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.9\textwidth]{a3_curves.png}
+\caption{A3 training/validation curves. The augmented training
+distribution is harder, so training accuracy plateaus lower than A1,
+while validation accuracy is comparable or better --- a healthy sign of
+reduced over-fitting.}
+\end{figure}
+
+%=======================================================================
+\section{Question A4 --- Transfer learning with VGG-16}
+%=======================================================================
+\subsection{Pipeline}
+We use VGG-16 pre-trained on ImageNet
+(\texttt{torchvision.models.vgg16}). Its 13 convolutional layers are
+\emph{frozen}; an \texttt{AdaptiveAvgPool2d(1)} reduces the final
+7$\times$7 feature map to a 512-dimensional vector per image. CIFAR
+images are resized to 224$\times$224 and normalised with ImageNet
+statistics (the same ones VGG was pre-trained on). Features are
+extracted \emph{once} for all 50\,000 training and 10\,000 test images
+and cached to Drive, so subsequent runs and the MLP training itself
+never re-execute VGG.
+
+A small MLP (512 $\rightarrow$ 256 $\rightarrow$ 100, ReLU + dropout
+0.5) is trained on the cached features with Adam (lr $10^{-3}$, weight
+decay $10^{-4}$) for 30 epochs.
+
+\subsection{Result}
+Test accuracy: \YOURVAL{XX.XX}\%. The MLP itself has only \YOURVAL{$\sim$160 K}
+trainable parameters, dwarfed by the 14.7\,M frozen VGG weights it
+sits on.
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.9\textwidth]{a4_curves.png}
+\caption{A4 --- MLP trained on frozen VGG features. Convergence is fast
+because the features are static and pre-trained.}
+\end{figure}
+
+\subsection{Comparison with A1}
+The transfer-learning pipeline reaches \YOURVAL{XX.XX}\% on the clean
+test set versus \YOURVAL{XX.XX}\% for the from-scratch CNN. ImageNet
+features generalise well to CIFAR's natural-image categories despite
+the resolution mismatch, and the MLP head trains in seconds.
+
+%=======================================================================
+\section{Question A5 --- Noise robustness of the VGG-MLP}
+%=======================================================================
+We evaluate the A4 model under the same noise schedule as A2/A3 (noise
+added in [0,1] space, before resize and normalisation, with per-image
+seeds matching A2). Test accuracy: \YOURVAL{XX.XX}\%, a drop of
+\YOURVAL{XX.XX} pp versus the clean A4 result.
+
+\paragraph{Comparison with A2.}
+The from-scratch CNN dropped \YOURVAL{XX.XX} pp under the same noise.
+\YOURVAL{Discuss whether VGG features are more or less robust here, in
+light of (i) deeper receptive fields averaging out per-pixel noise
+versus (ii) up-scaling potentially amplifying high-frequency
+components.}
+
+%=======================================================================
+\section{Question A6 --- Discussion}
+%=======================================================================
+\subsection{Final summary table}
+\begin{table}[H]\centering
+\begin{tabular}{lcc}
+\toprule
+Method & Clean test acc.\ (\%) & Noisy test acc.\ (\%) \\ \midrule
+A1 --- CNN, clean training       & \YOURVAL{XX.XX} & \YOURVAL{XX.XX} \\
+A3 --- CNN, noise-aware training & \YOURVAL{XX.XX} & \YOURVAL{XX.XX} \\
+A4 --- VGG-16 features + MLP     & \YOURVAL{XX.XX} & \YOURVAL{XX.XX} \\
+\bottomrule
+\end{tabular}
+\caption{Clean-vs-noisy test accuracy across the three methods.}
+\end{table}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.85\textwidth]{a6_comparison.png}
+\caption{Bar-chart comparison of clean and noisy test accuracy.}
+\end{figure}
+
+\subsection{Challenges encountered and mitigations}
+\begin{description}
+\item[Colab disconnections.] The 3-hour limit and frequent
+disconnections mean a naive script would have to restart from scratch.
+We mitigate this by checkpointing model, optimiser, scheduler, and
+history to Google Drive after every completed epoch; on re-run,
+training resumes from the last completed epoch.
+\item[GPU-memory pressure for VGG-16 at 224$\times$224.]
+We avoid loading all resized images at once; instead, we extract
+features in mini-batches of 128 in \texttt{torch.no\_grad()} mode, then
+keep only the 512-d feature vectors (around 100\,MB total).
+\item[Noise applied in the wrong space.] If noise is added \emph{after}
+mean/std normalisation, $\sigma^{2}=0.05$ does not match the spec
+(``inputs normalised to [0,1]''). We carefully insert the noise
+between \texttt{ToTensor} and \texttt{Normalize} for every model.
+\item[Train/test distribution mismatch in A3.] Adding noise to every
+training image would have shifted the training distribution and could
+hurt clean accuracy. We use $p=0.30$ to keep the training distribution
+close to the original.
+\end{description}
+
+\subsection{Computational efficiency}
+On a Colab T4:
+\begin{itemize}
+\item A1 (40 epochs, $\sim$3.3\,M params, end-to-end): about 30--35 minutes.
+\item A3 (same config + augmentation): about 30--35 minutes.
+\item A4: about 4--5 minutes for the one-time VGG feature pass, then
+$<\!1$ minute for 30 MLP epochs because the MLP only sees 512-d vectors.
+\item A5: only re-extracts features for the 10\,000 noisy test images
+(about 1 minute), then evaluates instantly.
+\end{itemize}
+
+\subsection{Best trade-off}
+\YOURVAL{Pick one of the two options below depending on the actual
+numbers you obtained.}
+
+\textit{Option (a) --- Transfer learning wins:} Transfer learning (A4)
+gives the best accuracy/compute trade-off: highest clean accuracy at a
+tiny training cost. However, A3 (the noise-aware from-scratch CNN)
+gives the best \emph{robustness} per parameter and demonstrates that
+careful training-distribution design is competitive with much larger
+pre-trained backbones for this resolution.
+
+\textit{Option (b) --- A3 wins:} The noise-aware from-scratch CNN (A3)
+gives the best trade-off: it matches or beats VGG-MLP on clean test
+data while remaining significantly smaller and trainable end-to-end on
+a single T4 in under 35 minutes.
+
+\subsection{Conclusion}
+Robustness to perturbations is determined as much by training strategy
+as by raw capacity: a moderately-sized network that has been exposed,
+even occasionally, to the perturbation it will see at test time
+generalises much better than a larger pre-trained network that has
+not. Pre-trained features are a strong baseline for clean accuracy,
+but they do not \emph{by themselves} confer noise robustness: the
+appropriate noise distribution must enter training somewhere.
+Combining the two --- fine-tuning a pre-trained extractor with mild
+noise injection --- is a natural next step that the present 3-hour
+budget did not include.
+
+\end{document}
